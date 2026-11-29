@@ -1,47 +1,57 @@
-# Findings report (draft)
+# Nocturne Library: findings report (Group 8)
 
-Draft for the final submission. Numbers come from the tools on 2026-11-29; re-check before submitting.
+Numbers come from the tools on 2026-11-29.
 
-## 1. Secrets leak (incident)
+## What we learned
 
-- `backend/.env` with real credentials (database URI, JWT secret, SMTP app password, API key) was committed early in the history and later untracked.
-- Detected in review; Gitleaks full-history scan (CI stage 2) reported it.
-- Fix: history purged, `.env*` ignored in git and Docker, production secrets moved to SSM Parameter Store (SecureString), `.env.example` added.
-- Rotation of every credential that appeared in the file is the real fix. Status is tracked in `SECURITY.md`.
+A pipeline is only as strong as its weakest gate. Gitleaks, Snyk, Trivy and SonarCloud each caught
+something the others missed, and the most useful skill was reading a failed gate and fixing the
+cause instead of loosening the check. Running the deploy for real taught us more than the design
+did: OIDC trust, rolling refresh timing and rollback state only showed their problems on live runs.
 
-## 2. Pipeline gates and what they caught
+## Main problems and how we fixed them
 
-| Stage | Tool               | Result                                                   |
-| ----- | ------------------ | -------------------------------------------------------- |
-| 2     | Gitleaks           | Failed until the history purge; passes now               |
-| 3     | ESLint, ShellCheck | Pass                                                     |
-| 4     | Prettier           | Pass                                                     |
-| 5     | Hadolint           | Fixed warnings in both Dockerfiles                       |
-| 6     | Jest + coverage    | Pass; about 52.7% coverage reported by SonarCloud        |
-| 7     | SonarCloud         | Quality gate passes (new-code gate); see section 3       |
-| 8     | Snyk               | Pass at high severity and above                          |
-| 9     | Image build        | Pass                                                     |
-| 10    | Trivy              | Fixed a `libxml2` finding in the frontend image (PR #28) |
+- **Secrets leak.** `backend/.env` with real credentials was in early history. Gitleaks (CI stage 2)
+  failed until we purged history; `.env*` is now ignored and production secrets live in SSM
+  Parameter Store. On 2026-11-29 the team decided **not to rotate** the leaked credentials; this is
+  recorded as an accepted risk in `SECURITY.md` (rotate before any real use). Email and Google
+  Books are off in production because those keys are not set.
+- **OIDC immutable subject.** AWS login failed because GitHub now sends owner and repo IDs in the
+  token subject. Trust policies were fixed (PR #30), and again when the move to the organization
+  changed the owner ID (PR #33).
+- **Infra scripts failed on re-run** (tab handling, NAT `--filter` flag). Fixed in PR #21.
+- **SonarCloud link broke after the repo move** until a new org was created and Automatic Analysis
+  was turned off.
+- **Trivy** flagged `libxml2` in the frontend image; fixed in PR #28.
+- **First deploy had no previous image tag** in Parameter Store, so automatic rollback was not
+  available for that one deploy. Parameter Store now holds `previous_image_tag`.
+- **Slow instance refresh.** Rolling refresh (min healthy 50%, 120 s warm-up) took about 19 min for
+  two instances. CD runs #13 and #14 were the first green deploys, with the smoke test passing;
+  `/api/health` now reports the running version (PR #34).
 
-## 3. SonarCloud (whole-project snapshot)
+## Impact on our understanding
 
-- Lines of code: about 9,300. Duplication: 0.0%. Security hotspots: 0.
-- Vulnerabilities: 8 (2 blocker, 1 critical, 2 major, 3 minor). Bugs: 6. Code smells: 23.
-- Each vulnerability is either fixed or listed in the "Accepted findings" table in `SECURITY.md` with a reason and review date. Two blocker NoSQL-injection reports are false positives, because the ids are validated with `isObjectId()` and queries are scoped to the signed-in user. The API-path findings were fixed by validating ids as ObjectIds before they go into request paths.
-- The 6 bugs are "promise not awaited or caught" (rule S9383) in `Timer.jsx`, `FriendsModal.jsx`, `Profile.jsx`, `server.js` and `seed.js`. They are not security issues; still to fix.
+- **DevOps:** small PRs through one pipeline make every change traceable from commit to running
+  version.
+- **Security:** a pushed secret is compromised; purging history hides it but does not un-leak it.
+- **Automation:** scripts must be idempotent, because re-runs are normal, not exceptional.
+- **Reliability:** rollback needs state (the previous tag) before it can work; health checks and
+  warm-up time decide how fast and how safely a rollout goes.
+- **Cloud:** a VPC across two AZs, least-privilege IAM roles, target-tracking scaling (CPU 50%) and
+  a budget are cheap to set up early and hard to retrofit.
 
-## 4. Dependencies
+## Post-incident note (D3)
 
-- Dependabot is on for npm, Docker and GitHub Actions. One open alert: `minimatch` (medium, dev-only, fix in 11.0.1), listed in `SECURITY.md`.
-- Major updates (for example ESLint 10) are held back for review instead of auto-merged.
+_To be filled after the deliberate-failure demo: what broke, detection (alarm + SNS), diagnosis, fix, time to recover, prevention._
 
-## 5. Operations findings
+## Members
 
-- OIDC login to AWS failed at first, because GitHub now sends an immutable subject (owner and repo IDs). Trust policies were updated (PR #30). The owner ID changed again when the repo moved to the organization (PR #33).
-- The first deploy had no previous image tag in Parameter Store, so automatic rollback was unavailable for that one deploy.
-- Infra scripts failed on re-run (tab handling, NAT `--filter` flag). Fixed in PR #21.
-- Moving the repo broke the SonarCloud link until a new org was created and Automatic Analysis was turned off.
+| Name          | Roll number | Contributions                                                                                          |
+| ------------- | ----------- | ------------------------------------------------------------------------------------------------------ |
+| Vania Ejaz    | 23L-3037    | App and API, Jest suite, Dockerfiles and compose, k6 tests, docs, repo move, SonarCloud re-link        |
+| Walija Fatima | 23L-3055    | AWS VPC and IAM, OIDC fixes (PR #30, #33), infra scripts (PR #21), health version (PR #34), CD #13/#14 |
+| Maryam Irshad | 23L-3093    | CD workflow config (PR #25), CODEOWNERS, deploy and smoke-test flow                                    |
+| Ayka Imran    | 23L-3051    | CI pipeline with SonarCloud, branch protection, Dependabot, Vite 8 upgrade, libxml2 fix (PR #28)       |
+| Zahra Amjad   | 23L-3072    | Monitoring screenshots, screenshot checklist (PR #29), health-check script, final PDF                  |
 
-## 6. Still to demonstrate (evidence needed)
-
-Rollback demo, vulnerable PR blocked (see the demo PR), instance-termination recovery, k6 scale-out and scale-in, deliberate failure with alarm and post-incident note. Screenshots are tracked in `docs/screenshot-checklist.md`.
+Full evidence per member is in `docs/CONTRIBUTIONS.md`.
