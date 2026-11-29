@@ -42,7 +42,7 @@ did: OIDC trust, rolling refresh timing and rollback state only showed their pro
 
 ## Post-incident note (D3)
 
-_To be filled after the deliberate-failure demo: what broke, detection (alarm + SNS), diagnosis, fix, time to recover, prevention._
+On 29 Nov we broke `MONGODB_URI` on one API instance. The ALB removed it within a minute, `nocturne-tg-api-unhealthy-hosts` fired after 3.5 minutes and emailed us through SNS, the logs showed `querySrv ENOTFOUND`, and the Auto Scaling group replaced the instance from the correct value in Parameter Store. Capacity was back in about 12 minutes and users saw no errors. Lesson: our DB-error alarm missed this message, so we are widening its filter. Full note: `docs/incidents/2026-11-29-d3-db-connectivity.md`.
 
 ## Members
 
