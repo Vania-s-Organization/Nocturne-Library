@@ -27,7 +27,7 @@ Draft for the final submission. Numbers come from the tools on 2026-11-29; re-ch
 
 - Lines of code: about 9,300. Duplication: 0.0%. Security hotspots: 0.
 - Vulnerabilities: 8 (2 blocker, 1 critical, 2 major, 3 minor). Bugs: 6. Code smells: 23.
-- Each vulnerability is either fixed or listed in the "Accepted findings" table in `SECURITY.md` with a reason and review date. Two blocker NoSQL-injection reports are false positives, because the ids are validated with `isObjectId()` and queries are scoped to the signed-in user. The API-path findings were fixed with `encodeURIComponent()`.
+- Each vulnerability is either fixed or listed in the "Accepted findings" table in `SECURITY.md` with a reason and review date. Two blocker NoSQL-injection reports are false positives, because the ids are validated with `isObjectId()` and queries are scoped to the signed-in user. The API-path findings were fixed by validating ids as ObjectIds before they go into request paths.
 - The 6 bugs are "promise not awaited or caught" (rule S9383) in `Timer.jsx`, `FriendsModal.jsx`, `Profile.jsx`, `server.js` and `seed.js`. They are not security issues; still to fix.
 
 ## 4. Dependencies
