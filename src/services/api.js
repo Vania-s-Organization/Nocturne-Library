@@ -120,16 +120,23 @@ export const shareQuote = ({ text, author, bookTitle, page, recipientIds, messag
 // ── missives (letters) ───────────────────────────────────────────
 export const sendLetter = ({ recipientId, body }) =>
   data(api.post('/missives', { recipientId, body }));
+/** Ids that go into a URL path must be 24-character Mongo ObjectIds; anything else is rejected. */
+const pathId = (id) => {
+  const value = String(id);
+  if (!/^[a-f0-9]{24}$/i.test(value)) throw new Error('Invalid id');
+  return value;
+};
+
 /** Save a shared quote missive into my quotes. */
-export const saveMissive = (id) => data(api.post(`/missives/${id}/save`));
+export const saveMissive = (id) => data(api.post(`/missives/${pathId(id)}/save`));
 
 // ── notifications ────────────────────────────────────────────────
 /** → [{ _id, type, status, read, createdAt, from:{_id, fullName, username, avatar}, missive }] */
 export const getNotifications = () => data(api.get('/notifications'));
-export const markRead = (id) => data(api.put(`/notifications/${id}/read`));
+export const markRead = (id) => data(api.put(`/notifications/${pathId(id)}/read`));
 export const markAllRead = () => data(api.put('/notifications/read-all'));
 /** status: 'accepted' | 'rejected' (connection requests) */
-export const respond = (id, status) => data(api.put(`/notifications/${id}`, { status }));
+export const respond = (id, status) => data(api.put(`/notifications/${pathId(id)}`, { status }));
 
 // ── search ───────────────────────────────────────────────────────
 export const searchBooks = (q) => data(api.get('/search', { params: { q } }));
