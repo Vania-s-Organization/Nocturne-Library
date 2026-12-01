@@ -87,27 +87,12 @@ check_auth_enforced() {
   if [[ "${HTTP_CODE}" == 401 ]]; then ok "GET /api/books (no token) -> 401"; else fail "GET /api/books without token expected 401"; fi
 }
 
-# DEMO R1 (temporary, reverted right after the demo): fail while the commit
-# under test is the one live behind the ALB, so CD's automatic rollback runs.
-# Once the previous image is back the check passes, so the smoke test after the
-# rollback goes green. Only active inside GitHub Actions (GITHUB_SHA is set).
-check_demo_r1() {
-  [[ -n "${GITHUB_SHA:-}" ]] || return 0
-  fetch /api/health
-  if grep -q "\"version\":\"sha-${GITHUB_SHA:0:7}\"" "${WORK}/body"; then
-    fail "DEMO R1: deliberate failure while sha-${GITHUB_SHA:0:7} is live"
-  else
-    ok "DEMO R1: commit under test is not live"
-  fi
-}
-
 run_suite() {
   FAILURES=()
   check_root
   check_health
   check_api_health
   check_auth_enforced
-  check_demo_r1
   ((${#FAILURES[@]} == 0))
 }
 
