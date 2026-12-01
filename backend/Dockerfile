@@ -22,6 +22,13 @@ WORKDIR /app
 RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
            /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
+# The node base image lags behind Alpine's OpenSSL fixes (CVE-2026-124709,
+# HIGH, fixed in libcrypto3/libssl3 3.5.9-r2). Upgrade just those two packages
+# at build time; the process still runs as the unprivileged user below.
+USER root
+# hadolint ignore=DL3017
+RUN apk upgrade --no-cache libcrypto3 libssl3
+
 # Dependencies and source are owned by root and only readable by the runtime
 # user, so a compromised process cannot rewrite the app. .dockerignore keeps
 # .env*, node_modules, logs, etc. out of the context.
