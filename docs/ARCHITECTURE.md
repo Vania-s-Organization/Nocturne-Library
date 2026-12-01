@@ -127,42 +127,80 @@ Alternative: SSM Run Command `docker compose pull && up -d` on one instance at a
 
 ## 8. Diagram
 
+![Nocturne Library architecture: GitHub Actions pipeline, IAM roles, VPC across two AZs, AWS services and MongoDB Atlas](diagram.png)
+
+[`diagram.png`](diagram.png) is exported from the Mermaid source below (same text as [`diagram.mmd`](diagram.mmd)). Numbers on the solid arrows are the request flow (1 to 4) and the CD stages (11, 12). Regenerate the PNG after changing the diagram, for example with `npx -y @mermaid-js/mermaid-cli -i docs/diagram.mmd -o docs/diagram.png -s 2 -b white`.
+
 ```mermaid
-flowchart LR
-  U[Users] -->|HTTP/HTTPS| ALB
-  subgraph VPC["VPC 10.20.0.0/16 - ap-south-1"]
-    subgraph PUB["Public subnets a + b"]
-      ALB[Application Load Balancer]
-      NAT[NAT Gateway + EIP]
-    end
-    subgraph AZA["private-app-a 10.20.10.0/24"]
-      EC2A["EC2 in ASG<br/>web nginx :8080<br/>api :5000"]
-    end
-    subgraph AZB["private-app-b 10.20.11.0/24"]
-      EC2B["EC2 in ASG<br/>web nginx :8080<br/>api :5000"]
-    end
+flowchart TB
+  U(["Users (browser)"])
+  ATLAS[("<b>MongoDB Atlas M0</b><br/>AWS ap-south-1<br/>access list: NAT EIP only")]
+  EXT["Gmail SMTPS :465<br/>Google Books API"]
+
+  subgraph GH["GitHub Actions"]
+    CI["<b>CI: ci.yml</b>, every pull request<br/>1 commit / pull request<br/>2 secret-scan: Gitleaks, full history<br/>3 lint: ESLint + ShellCheck<br/>4 format: Prettier<br/>5 dockerfile-lint: Hadolint<br/>6 test: Jest + coverage<br/>7 sonarcloud: quality gate<br/>8 dependency-scan: Snyk, high+<br/>9 build: both images<br/>10 image-scan: Trivy HIGH/CRITICAL"]
+    CD["<b>CD: cd.yml</b>, push to main<br/>re-runs CI stages 2-10 first, then:<br/>11 build, Trivy re-scan, push to ECR<br/>as sha-short + vX.Y.Z<br/>12 rolling deploy, smoke test,<br/>auto-rollback on failure<br/><i>rollback.yml: manual, any ECR tag</i><br/><br/><b>GitHub secrets:</b> SONAR_TOKEN,<br/>SNYK_TOKEN only. No AWS keys"]
   end
-  ALB -->|"default: tg-web"| EC2A & EC2B
-  ALB -->|"/api/*: tg-api"| EC2A & EC2B
-  EC2A & EC2B --> NAT
-  NAT --> ATLAS[("MongoDB Atlas M0<br/>ap-south-1")]
-  NAT --> GMAIL["Gmail SMTP :465"]
-  NAT --> GB["Google Books API"]
-  EC2A & EC2B -.->|pull images| ECR[("Amazon ECR")]
-  EC2A & EC2B -.->|params + sessions| SSM["SSM Parameter Store<br/>+ Session Manager"]
-  EC2A & EC2B -.->|logs + metrics| CW[CloudWatch]
-  CW -->|alarms| SNS[SNS email]
-  subgraph PIPE["CI/CD pipeline (GitHub Actions, 12 stages)"]
-    direction LR
-    S1["1 commit / PR"] --> S2["2 Gitleaks"] --> S3["3 ESLint + ShellCheck"] --> S4["4 Prettier"] --> S5["5 Hadolint"] --> S6["6 Jest + coverage"] --> S7["7 SonarCloud"] --> S8["8 Snyk"] --> S9["9 image build"] --> S10["10 Trivy"] --> S11["11 push to ECR<br/>sha + version tags"] --> S12["12 rolling deploy<br/>+ smoke test"]
+
+  subgraph IAM["AWS IAM: GitHub OIDC provider + least-privilege roles"]
+    DEP["<b>gha-deploy</b> (OIDC)<br/>trust: environment production<br/>ECR push, image_tag,<br/>instance refresh"]
+    CIR["<b>gha-ci</b> (OIDC)<br/>trust: any branch<br/>ECR read-only<br/>(not used by CI today)"]
+    EC2R["<b>nocturne-ec2</b><br/>instance profile: ECR pull,<br/>/nocturne/prod/*, S3,<br/>SSM + CloudWatch agents"]
   end
-  GHA[GitHub Actions] --- S1
-  S11 -->|"OIDC: gha-deploy"| ECR
-  S12 -->|instance refresh| ASG
-  SM["Secrets: SSM Parameter Store (SecureString)<br/>GitHub secrets: SONAR_TOKEN, SNYK_TOKEN only"] -.- GHA
-  GHA -->|"OIDC: gha-deploy"| ECR
-  GHA -->|instance refresh| ASG[Auto Scaling Group]
-  ASG -.->|manages| EC2A & EC2B
+
+  subgraph VPC["AWS ap-south-1: VPC nocturne-vpc 10.20.0.0/16"]
+    IGW["Internet gateway"]
+    ALB["<b>ALB nocturne-alb</b>, HTTP :80<br/>sg-alb: 80, 443 from internet<br/>/api/* to tg-api :5000<br/>default to tg-web :8080<br/>health check GET /health"]
+    subgraph PUBA["public-a 10.20.0.0/24 (1a)"]
+      NAT["NAT gateway<br/>+ Elastic IP"]
+      ALBA["ALB node"]
+    end
+    subgraph PUBB["public-b 10.20.1.0/24 (1b)"]
+      ALBB["ALB node"]
+    end
+    subgraph PRVA["private-app-a 10.20.10.0/24 (1a)"]
+      EC2A["EC2 t3.micro, IMDSv2<br/>nginx :8080, API :5000<br/>sg-app: only from sg-alb<br/>no SSH, Session Manager"]
+    end
+    subgraph PRVB["private-app-b 10.20.11.0/24 (1b)"]
+      EC2B["EC2 t3.micro, IMDSv2<br/>nginx :8080, API :5000<br/>sg-app: only from sg-alb<br/>no SSH, Session Manager"]
+    end
+    ASGN["<b>ASG nocturne-asg</b><br/>launch template nocturne-lt<br/>min 2 / desired 2 / max 4<br/>ELB health checks<br/>target tracking CPU 50%"]
+  end
+
+  subgraph SVC["AWS regional services"]
+    ECR[("<b>ECR</b><br/>nocturne-frontend<br/>nocturne-backend<br/>immutable tags")]
+    SSM["<b>SSM Parameter Store</b><br/>/nocturne/prod/ SecureString:<br/>MONGODB_URI, JWT_SECRET,<br/>EMAIL_USER, EMAIL_PASS,<br/>GOOGLE_BOOKS_API_KEY<br/>String: CORS_ORIGINS, image_tag,<br/>previous_image_tag"]
+    S3B[("<b>S3</b> via gateway endpoint<br/>nocturne-config-*<br/>nocturne-backups-*")]
+    CW["<b>CloudWatch</b><br/>logs /nocturne/prod/containers<br/>and /bootstrap; dashboard<br/>nocturne-prod; 5 alarms: 5xx rate,<br/>unhealthy hosts x2, high CPU,<br/>DB connection errors"]
+    SNS["<b>SNS nocturne-alerts</b><br/>email"]
+  end
+
+  %% request flow (numbered)
+  U ==>|"1 HTTP :80 via IGW"| ALB
+  ALB ==>|2| EC2A
+  ALB ==>|2| EC2B
+  NAT <-.-|3 egress| EC2A
+  NAT <-.-|3 egress| EC2B
+  IGW <-.- NAT
+  ATLAS <-.-|4 :27017| IGW
+  EXT <-.- IGW
+  ALB ~~~ ALBA
+  ALB ~~~ ALBB
+
+  %% instances and the AWS services they use
+  EC2R -.->|instance profile| ASGN
+  ASGN -.->|launches, replaces| EC2A
+  ASGN -.->|launches, replaces| EC2B
+  EC2A -.->|pull images| ECR
+  EC2A -.->|read params at boot| SSM
+  EC2B -.->|"compose files, backups"| S3B
+  EC2B -.->|"logs, metrics"| CW
+  CW --> SNS
+
+  %% pipeline into AWS
+  CD ==>|"OIDC assume role"| DEP
+  DEP ==>|"11 push"| ECR
+  DEP ==>|"12 instance refresh"| ASGN
 ```
 
 ## 9. Cost estimate (ap-south-1, ≈ USD/month, running 24×7)
