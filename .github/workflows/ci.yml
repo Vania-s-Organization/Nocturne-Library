@@ -15,12 +15,15 @@
 # failing stage stops the pipeline. Mark every job name below as a required
 # status check on `main` (Settings > Branches > Branch protection).
 #
-# Triggers: every pull request, plus `workflow_call` from cd.yml on `main`, so
-# nothing reaches AWS without passing stages 2-10. There is deliberately no
-# `push` trigger for feature branches: SonarCloud's free plan only reports
-# quality gate data for pull requests and `main`, so a branch-push run always
-# failed at `sonarcloud` ("Organization is not allowed to access data from non
-# main branches") and duplicated the pull_request run.
+# Triggers: every push to a branch other than `main`, every pull request, and
+# `workflow_call` from cd.yml on `main` (so nothing reaches AWS without
+# passing stages 2-10; `main` itself is covered by cd.yml, hence
+# branches-ignore). SonarCloud's free plan only analyses pull requests and
+# `main` ("Organization is not allowed to access data from non main
+# branches"), so on a plain branch push the `sonarcloud` job still runs and
+# reports its check, but skips the scan steps with a notice. The pull request
+# run for the same commit performs the real SonarCloud analysis and quality
+# gate.
 #
 # Required repository SECRETS (Settings > Secrets and variables > Actions; add
 # the same two under "Dependabot" secrets so Dependabot PRs can pass):
@@ -35,6 +38,8 @@
 name: CI
 
 on:
+  push:
+    branches-ignore: [main]
   pull_request:
   workflow_call:
     secrets:
@@ -47,8 +52,10 @@ on:
 permissions:
   contents: read
 
-# Cancel superseded runs of the same PR / branch. Pushes to main (via cd.yml)
-# are never cancelled mid-flight.
+# Cancel superseded runs of the same PR / branch. The event name is part of
+# the group, so a branch push and its pull_request run never cancel each
+# other (a cancelled run would leave red "cancelled" checks on the commit).
+# Pushes to main (via cd.yml) are never cancelled mid-flight.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref != 'refs/heads/main') }}
@@ -250,17 +257,30 @@ jobs:
 
   # ---------------------------------------------------------------- stage 7 --
   sonarcloud:
-    name: sonarcloud
+    # On a branch push the check gets a different name, so a scan-less run can
+    # never satisfy (or overwrite) the required `sonarcloud` check of a PR.
+    name: ${{ (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') && 'sonarcloud' || 'sonarcloud (skipped on branch push)' }}
     needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # The job always runs (so `dependency-scan`, `build` and `image-scan`
+    # keep their `needs:` chain and the required check name exists); only
+    # the scan is limited to events SonarCloud's free plan can analyse.
+    env:
+      SONAR_SUPPORTED: ${{ github.event_name == 'pull_request' || github.ref == 'refs/heads/main' }}
     steps:
+      - name: Skip notice (branch push)
+        if: env.SONAR_SUPPORTED != 'true'
+        run: echo "::notice::SonarCloud free plan analyses pull requests and main only; the pull_request run for this commit runs the quality gate."
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: env.SONAR_SUPPORTED == 'true'
         with:
           fetch-depth: 0 # full history for blame / new-code detection
           persist-credentials: false
 
       - name: Download coverage from test job
+        if: env.SONAR_SUPPORTED == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: backend-coverage
@@ -269,6 +289,7 @@ jobs:
       # Jest may write lcov SF: paths relative to backend/; Sonar resolves
       # them against the repo root, so prefix them (absolute paths untouched).
       - name: Normalise lcov paths
+        if: env.SONAR_SUPPORTED == 'true'
         run: |
           set -euo pipefail
           sed -i -E '/^SF:(\/|backend\/)/! s#^SF:(\./)?#SF:backend/#' backend/coverage/lcov.info
@@ -277,6 +298,7 @@ jobs:
       # sonar-project.properties sets sonar.qualitygate.wait=true, so the
       # scanner polls the quality gate and exits non-zero if it fails.
       - name: SonarCloud scan + quality gate
+        if: env.SONAR_SUPPORTED == 'true'
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
