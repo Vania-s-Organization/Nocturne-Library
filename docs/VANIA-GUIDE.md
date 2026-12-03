@@ -108,7 +108,7 @@ Each step: what to do, then how to know it is done.
 - **Pages 10-13:** self-healing, scale-out and scale-in under k6, dashboard, alarm and SNS email, root cause in the logs.
 - **Page 14:** one-page findings report with the member table.
 
-**Missing from it (add these):** branch protection settings for `main` (screenshot C2), and the Snyk log showing the lodash finding behind the blocked PR.
+**Missing from the original, now added (pages 4a and 4b of the updated copy):** branch protection settings for `main` (screenshot C2), and the Snyk log showing the lodash finding behind the blocked PR.
 
 ## 6. Gaps against the ideal
 
